@@ -495,12 +495,7 @@
     </Surface>
   </Mesh>
   <MeshDomains>
-    <SolidDomain name="Part1" mat="Material1">
-      <laugon>1</laugon>
-      <atol>1e-4</atol>
-      <minaug>0</minaug>
-      <maxaug>0</maxaug>
-    </SolidDomain>
+    <SolidDomain name="Part1" mat="Material1" />
   </MeshDomains>
   <Boundary>
     <bc name="FixXs" type="zero displacement" node_set="FixXs">
@@ -536,6 +531,12 @@
       </points>
     </load_controller>
   </LoadData>
+  <Constraints>
+    <constraint type="FSG augmentation">
+      <domain>Part1</domain>
+      <atol>1e-4</atol>
+    </constraint>
+  </Constraints>
   <Output>
     <plotfile type="vtk">
       <var type="displacement" />

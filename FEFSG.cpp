@@ -1,6 +1,7 @@
 //#include "stdafx.h"
 #include "FEFSG.h"
-#include <FEBioMech/FEUncoupledMaterial.h>
+#include <FECore/log.h>
+#include <FECore/units.h>
 #include <FECore/FEAnalysis.h>                  // to get end time
 #include <FECore/FEModel.h>                     // to get current time
 #include <iostream>                             // to use cin.get()
@@ -11,7 +12,10 @@
 #include <iterator>   // Include for std::istreambuf_iterator
 
 // define the material parameters
-BEGIN_FECORE_CLASS(FEFSG, FEUncoupledMaterial)
+BEGIN_FECORE_CLASS(FEFSG, FEElasticMaterial)
+    ADD_PARAMETER(m_K, FE_RANGE_GREATER(0.0), "k")->setUnits(UNIT_PRESSURE);
+    ADD_PARAMETER(m_npmodel, FE_RANGE_CLOSED(0, 3), "pressure_model")
+        ->setEnums("default\0NIKE3D\0Abaqus\0Abaqus (GOH)\0");
     ADD_PARAMETER(m_elastin_injury_val      , FE_RANGE_GREATER_OR_EQUAL(0.0), "elastin_injury_val");
     ADD_PARAMETER(m_crosslinking_injury_val      , FE_RANGE_GREATER_OR_EQUAL(0.0), "crosslinking_injury_val");
     ADD_PARAMETER(m_mechanosensing_injury_val      , FE_RANGE_GREATER_OR_EQUAL(0.0), "mechanosensing_injury_val");
@@ -24,11 +28,8 @@ BEGIN_FECORE_CLASS(FEFSG, FEUncoupledMaterial)
 END_FECORE_CLASS();
 
 // define the material parameters
-FEFSG::FEFSG(FEModel* pfem) : FEUncoupledMaterial(pfem)
+FEFSG::FEFSG(FEModel* pfem) : FEElasticMaterial(pfem)
 {
-    m_K = 0;    // invalid value!
-    m_npmodel = 0;
-    //m_secant_tangent = true;
     m_elastin_injury_val = 0;
     m_crosslinking_injury_val = 0;
     m_mechanosensing_injury_val = 0;
@@ -71,6 +72,8 @@ void GRMaterialPoint::Init()
     m_sigma = mat3ds(0.0);
     m_F_curr = mat3d(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
     m_J_curr = 1.0;
+    m_J_star = 1.0;
+    m_Lk = 0.0;
     m_CC = tens4ds(0.0);
     A_max = 0.0;
 
@@ -197,7 +200,18 @@ void GRMaterialPoint::Serialize(DumpStream& ar)
     ar & m_sigma;
     ar & m_F_curr;
     ar & m_J_curr;
+    ar & m_J_star & m_Lk;
     // ar & m_CC;
+}
+
+bool FEFSG::Init()
+{
+    if (m_K <= 0.0)
+    {
+        feLogError("FSG bulk modulus k must be positive.");
+        return false;
+    }
+    return FEElasticMaterial::Init();
 }
 
 FEMaterialPointData* FEFSG::CreateMaterialPointData() 
@@ -208,42 +222,28 @@ FEMaterialPointData* FEFSG::CreateMaterialPointData()
 //! Update material point data.
 void GRMaterialPoint::Update(const FETimeInfo& timeInfo)
 {
+    const int previousSlot = sn;
+    sn = std::max(0, static_cast<int>(timeInfo.currentTime) - 1);
 
-    FEElasticMaterialPoint& et = *(this->ExtractData<FEElasticMaterialPoint>());
-
-    // get current and end times
-    const double t = timeInfo.currentTime;
-    const double dt = timeInfo.timeIncrement;
-    const int n_iter = timeInfo.currentRestart;
-
-    double omega = double(n_iter)/10.0;
-    if (omega > 1.0) {
-        omega = 1.0;
+    if (sn > 0 && previousSlot == 0)
+    {
+        // The first growth update uses the converged preload stress as its reference.
+        sigma_inv_h = ExtractData<FEElasticMaterialPoint>()->m_s.tr();
     }
+    UpdateGrowth(0.0);
 
-    sn = int(t) - 1; //int(sn + dt);
-
-    if (sn > 0){
-
-        sigma_inv_curr = et.m_s.tr();
-
-        update_kinetics(sn);
-
-        // Ramp Jacobian to prevent numerical issues
-        et.m_J_star = et.m_J_star * (1.0 - omega) +  omega * m_J_s[sn];
-        m_F_s[sn] = m_F_curr;
-
-    } else {
-
-        sigma_inv_curr = et.m_s.tr();
-        sigma_inv_h = et.m_s.tr();
-    }
-
-    // don't forget to call the base class
     FEMaterialPointData::Update(timeInfo);
-
 }
 
+void GRMaterialPoint::UpdateGrowth(double weight)
+{
+    sigma_inv_curr = ExtractData<FEElasticMaterialPoint>()->m_s.tr();
+    if (sn == 0) return;
+
+    update_kinetics(sn);
+    m_J_star += weight * (m_J_s[sn] - m_J_star);
+    m_F_s[sn] = m_F_curr;
+}
 
 void FEFSG::DevStressTangent(FEMaterialPoint& mp, mat3ds& devstress, tens4ds& devtangent)
 {       
@@ -266,7 +266,7 @@ void FEFSG::DevStressTangent(FEMaterialPoint& mp, mat3ds& devstress, tens4ds& de
     pt.bar_tauw_curr = 1/(pow(sqrt(pow(mp.m_r0(0),2) + pow(mp.m_r0(1),2)),3));
 
     // Evaluate the distortional deformation gradient
-    mat3d F_bar = F*pow(J / et.m_J_star, -1. / 3.);
+    mat3d F_bar = F*pow(J / pt.m_J_star, -1. / 3.);
 
     // push deformation gradient to local coordinates
     mat3d Q = mat3d(e_r(mp), e_t(mp), e_z(mp));

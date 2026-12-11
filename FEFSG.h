@@ -12,7 +12,8 @@
 //-----------------------------------------------------------------------------
 // We need to include this file since our new material class will inherit from
 // FEElasticMaterial which is defined in this include files.
-#include <FEBioMech/FEUncoupledMaterial.h>
+#include <FEBioMech/FEElasticMaterial.h>
+#include <FECore/FENLConstraint.h>
 #include <FECore/FEModelParam.h>
 #include <iostream>								// to use cin.get()
 
@@ -216,7 +217,8 @@ public:
 	void Init() override;
 	void Serialize(DumpStream& ar) override;
 	//! Update material point data
-	void Update(const FETimeInfo& timeInfo);
+	void Update(const FETimeInfo& timeInfo) override;
+    void UpdateGrowth(double weight);
 
 	void update_sigma(int sn);
 	void update_kinetics(int sn);
@@ -256,61 +258,34 @@ public:
     mat3ds m_sigma;
     mat3d m_F_curr;
     double m_J_curr;
+    double m_J_star = 1.0;
+    double m_Lk = 0.0;
     tens4ds m_CC;
     double A_max;
 };
 
 
-//-----------------------------------------------------------------------------
-// This material class implements a neo-Hookean constitutive model. 
-// Since it is a (compressible, coupled) hyper-elatic material, it needs to inherit
-// from FEElasticMaterial. 
-class FEFSG : public FEUncoupledMaterial
+class FEFSG : public FEElasticMaterial
 {
 public:
-	FEFSG(FEModel* pfem);
+    FEFSG(FEModel* pfem);
 
-	//! create material point data for this material
-	FEMaterialPointData* CreateMaterialPointData() override;
+    bool Init() override;
+    FEMaterialPointData* CreateMaterialPointData() override;
+    mat3ds Stress(FEMaterialPoint& mp) override;
+    tens4ds Tangent(FEMaterialPoint& mp) override;
+    double StrainEnergyDensity(FEMaterialPoint& mp) override;
 
+private:
+    friend class FEFSGAugment;
 
-public:
-	// The constructor is called when an instance of this class is created.
-	// All classes registered by the framework must take the FEModel* as the only
-	// parameter in the constructor, even if the class does not need it (which most often
-	// will be the case). For material classes, the FEModel parameter is passed to the 
-	// base class in the initialization list.
+    void DevStressTangent(FEMaterialPoint& mp, mat3ds& stress, tens4ds& tangent);
+    double U(double J, double Jstar) const;
+    double UJ(double J, double Jstar) const;
+    double UJJ(double J, double Jstar) const;
 
-	// setting m_secant_tangent = true so FESolidMaterial uses SecantTangent
-	// (allows minor symmetry only tangents) instead of Tangent (minor and major symmetries)
-	// 	 { return m_secant_tangent; }
-    //bool m_secant_tangent;   //!< flag for using secant tangent
-
-public:
-	// function to perform material evaluation. calculates stress and tangent to avoid code duplication
-	void DevStressTangent(FEMaterialPoint& mp, mat3ds& stress, tens4ds& tangent);
-
-	
-
-	// This function calculates the spatial (i.e. Cauchy or true) stress.
-	// It takes one parameter, the FEMaterialPoint and returns a mat3ds object
-	// which is a symmetric second-order tensor.
-	virtual mat3ds DevStress(FEMaterialPoint& pt) override {
-		mat3ds devstress;
-		tens4ds devtangent;
-		DevStressTangent(pt, devstress, devtangent);
-		return devstress;
-	}
-
-	// This function calculates the spatial elasticity tangent tensor. 
-	// It takes one parameter, the FEMaterialPoint and retursn a tens4ds object
-	// which is a fourth-order tensor with major and minor symmetries.
-	virtual tens4ds DevTangent(FEMaterialPoint& pt) override {
-		mat3ds devstress;
-		tens4ds devtangent;
-		DevStressTangent(pt, devstress, devtangent);
-		return devtangent;
-	};
+    double m_K = 0.0;
+    int m_npmodel = 0;
 
 public:
 	FEParamVec3     e_r;      //
@@ -326,4 +301,34 @@ public:
     DECLARE_FECORE_CLASS();
 
 
+};
+
+class FESolidDomain;
+
+class FEFSGAugment : public FENLConstraint
+{
+public:
+    explicit FEFSGAugment(FEModel* fem);
+
+    bool Init() override;
+    void LoadVector(FEGlobalVector&, const FETimeInfo&) override {}
+    void StiffnessMatrix(FELinearSystem&, const FETimeInfo&) override {}
+    void BuildMatrixProfile(FEGlobalMatrix&) override {}
+    bool Augment(int naug, const FETimeInfo&) override;
+
+private:
+    bool AugmentPressure(FESolidDomain& domain);
+    bool RepeatGrowth(FESolidDomain& domain, int passIterations);
+
+    std::string m_domain;
+    double m_augtol = 0.01;
+    double m_growthRelaxation = 0.1;
+    int m_minaug = 0;
+    int m_maxaug = 0;
+
+    int m_pressureUpdates = 0;
+    int m_growthRepeats = 0;
+    int m_lastAugmentIteration = 0;
+
+    DECLARE_FECORE_CLASS();
 };

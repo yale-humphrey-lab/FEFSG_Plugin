@@ -499,12 +499,7 @@
     </Surface>
   </Mesh>
   <MeshDomains>
-    <SolidDomain name="Part1" mat="Material1">
-      <laugon>1</laugon>
-      <atol>1e-3</atol>
-      <minaug>0</minaug>
-      <maxaug>0</maxaug>
-    </SolidDomain>
+    <SolidDomain name="Part1" mat="Material1" />
   </MeshDomains>
   <MeshData />
   <Boundary>
@@ -544,6 +539,12 @@
       <math>1.0 - exp(-(t * 0.5 * 0.2))</math>
     </load_controller>
   </LoadData>
+  <Constraints>
+    <constraint type="FSG augmentation">
+      <domain>Part1</domain>
+      <atol>1e-3</atol>
+    </constraint>
+  </Constraints>
   <Output>
     <plotfile type="vtk">
       <var type="displacement" />

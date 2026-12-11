@@ -27,6 +27,7 @@ FECORE_EXPORT void PluginInitialize(FECoreKernel& febio)
 	// This macro registers the new feature and assign a string to it that
 	// can be used to reference this class in the FEBio input file.
 	REGISTER_FECORE_CLASS(FEFSG, "FSG");
+	REGISTER_FECORE_CLASS(FEFSGAugment, "FSG augmentation");
 }
 
 //-----------------------------------------------------------------------------
