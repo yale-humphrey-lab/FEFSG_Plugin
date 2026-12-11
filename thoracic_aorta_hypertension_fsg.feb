@@ -4,7 +4,7 @@
   <Control>
     <analysis>STATIC</analysis>
     <time_steps>1441</time_steps>
-    <step_size>1</step_size>
+    <step_size>0.5</step_size>
     <solver>
       <diverge_reform>1</diverge_reform>
       <reform_each_time_step>1</reform_each_time_step>
@@ -526,8 +526,8 @@
       <interpolate>LINEAR</interpolate>
       <points>
         <point>0,1.0</point>
-        <point>1,1.0</point>
-        <point>2,1.4</point>
+        <point>0.5,1.0</point>
+        <point>1.0,1.4</point>
       </points>
     </load_controller>
   </LoadData>

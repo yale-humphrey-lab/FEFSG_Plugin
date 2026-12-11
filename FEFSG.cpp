@@ -1,6 +1,8 @@
 //#include "stdafx.h"
 #include "FEFSG.h"
+#include <FECore/FEException.h>
 #include <FECore/log.h>
+#include <cmath>
 #include <FECore/units.h>
 #include <FECore/FEAnalysis.h>                  // to get end time
 #include <FECore/FEModel.h>                     // to get current time
@@ -99,7 +101,7 @@ void GRMaterialPoint::Init()
     }
 
     // Read non-vector values from the first line
-    inputFile >> m_dt >> A_max >> rho_hat_h >> bar_tauw_h >> sigma_inv_h >> K_delta_tauw >> K_delta_sigma >> k_act >> lambda_0 >> lambda_m >> CB >> CS >> T_act;
+    inputFile >> A_max >> rho_hat_h >> bar_tauw_h >> sigma_inv_h >> K_delta_tauw >> K_delta_sigma >> k_act >> lambda_0 >> lambda_m >> CB >> CS >> T_act;
 
     sigma_inv_curr = sigma_inv_h;
     bar_tauw_curr = bar_tauw_h;
@@ -211,19 +213,37 @@ bool FEFSG::Init()
         feLogError("FSG bulk modulus k must be positive.");
         return false;
     }
+    auto& model = *GetFEModel();
+    for (int i = 0; i < model.Steps(); ++i)
+    {
+        const double stepSize = model.GetStep(i)->m_dt0;
+        if (!(stepSize > 0.0) || !std::isfinite(stepSize))
+        {
+            feLogError("FSG requires a positive, finite FEBio step_size.");
+            return false;
+        }
+    }
+
     return FEElasticMaterial::Init();
 }
 
 FEMaterialPointData* FEFSG::CreateMaterialPointData() 
 { 
-    return new GRMaterialPoint(new FEElasticMaterialPoint); 
+    return new GRMaterialPoint(new FEElasticMaterialPoint, *GetFEModel());
 }
 
 //! Update material point data.
 void GRMaterialPoint::Update(const FETimeInfo& timeInfo)
 {
     const int previousSlot = sn;
-    sn = std::max(0, static_cast<int>(timeInfo.currentTime) - 1);
+    m_dt = m_model.GetCurrentStep()->m_dt0;
+
+    // History indexes count completed increments, including those in earlier analysis steps.
+    sn = timeInfo.timeStep;
+    for (int i = 0; i < m_model.GetCurrentStepIndex(); ++i)
+        sn += m_model.GetStep(i)->m_ntimesteps;
+    if (sn < 0 || sn >= MAX_TIMESTEPS)
+        throw FEException("FSG time exceeds the available growth history.");
 
     if (sn > 0 && previousSlot == 0)
     {

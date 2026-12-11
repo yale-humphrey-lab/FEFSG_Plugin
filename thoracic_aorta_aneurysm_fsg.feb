@@ -4,7 +4,7 @@
   <Control>
     <analysis>STATIC</analysis>
     <time_steps>1441</time_steps>
-    <step_size>1</step_size>
+    <step_size>0.5</step_size>
     <solver>
       <diverge_reform>1</diverge_reform>
       <reform_each_time_step>1</reform_each_time_step>
@@ -536,7 +536,7 @@
       </points>
     </load_controller>
     <load_controller id="2" type="math">
-      <math>1.0 - exp(-(t * 0.5 * 0.2))</math>
+      <math>1.0 - exp(-(t * 0.2))</math>
     </load_controller>
   </LoadData>
   <Constraints>

@@ -210,7 +210,7 @@ public:
 class FEBIOMECH_API GRMaterialPoint : public FEMaterialPointData
 {
 public:
-	GRMaterialPoint(FEMaterialPointData *pt) : FEMaterialPointData(pt) {};
+	GRMaterialPoint(FEMaterialPointData* pt, FEModel& model) : FEMaterialPointData(pt), m_model(model) {}
 
 	FEMaterialPointData* Copy() override;
 
@@ -230,6 +230,7 @@ public:
 public:
     int sn;
     int m_nconstituents;
+    FEModel& m_model;
     double m_dt;
     double K_delta_tauw;
     double K_delta_sigma;
