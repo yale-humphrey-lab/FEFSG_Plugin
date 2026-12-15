@@ -1,6 +1,5 @@
 //#include "stdafx.h"
 #include "FEFSG.h"
-#include <FECore/FEException.h>
 #include <FECore/log.h>
 #include <cmath>
 #include <FECore/units.h>
@@ -54,10 +53,11 @@ void GRMaterialPoint::Init()
 {
     FEMaterialPointData::Init();
 
-    m_dt = 1.0;
     sn = 0;
     K_delta_tauw = 0.0;
     K_delta_sigma = 0.0;
+    K_p_delta_sigma = 0.0;
+    K_d_delta_sigma = 0.0;
     sigma_inv_h = 0.0;
     sigma_inv_curr = 0.0;
     rho_hat_h = 0.0;
@@ -77,19 +77,12 @@ void GRMaterialPoint::Init()
     m_J_star = 1.0;
     m_Lk = 0.0;
     m_CC = tens4ds(0.0);
-    A_max = 0.0;
+    m_max_fiber_age = 0.0;
 
 
-    for (int i=0; i<MAX_TIMESTEPS; ++i)
-    {
-        m_F_s[i] = mat3d(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
-        m_J_s[i] = 1.0;
-        rhoR[i] = 0.0;
-        rho[i] = 0.0;
-        ups_infl_d[i] = 0.0;
-        ups_infl_p[i] = 0.0;
-    }
-
+    m_history = FEFSGHistory{};
+    m_targetJacobian = 1.0;
+    ups_infl_p = ups_infl_d = 0.0;
 
     // Hardcoded filename as a string variable
     std::string filename = "configuration.txt";
@@ -101,12 +94,10 @@ void GRMaterialPoint::Init()
     }
 
     // Read non-vector values from the first line
-    inputFile >> A_max >> rho_hat_h >> bar_tauw_h >> sigma_inv_h >> K_delta_tauw >> K_delta_sigma >> k_act >> lambda_0 >> lambda_m >> CB >> CS >> T_act;
+    inputFile >> m_max_fiber_age >> rho_hat_h >> bar_tauw_h >> sigma_inv_h >> K_delta_tauw >> K_delta_sigma >> k_act >> lambda_0 >> lambda_m >> CB >> CS >> T_act;
 
     sigma_inv_curr = sigma_inv_h;
     bar_tauw_curr = bar_tauw_h;
-    rhoR[0] = rho_hat_h;
-    rho[0] = rho_hat_h;
 
     // Determine the number of lines in the file (excluding the first line)
     std::string line;
@@ -155,55 +146,18 @@ if (m_nconstituents > MAX_CONSTITUENTS) {
         m_constituents[i].g_alpha = m_constituents[i].g_alpha_h;
 
 
-        for (int j=0; j<MAX_TIMESTEPS; ++j)
-        {
-            m_constituents[i].mR_alpha[j] = m_constituents[i].k_alpha_h * m_constituents[i].rhoR_alpha_h;
-            m_constituents[i].rhoR_alpha[j] = m_constituents[i].rhoR_alpha_h;
-            m_constituents[i].epsilonR_alpha[j] = m_constituents[i].phi_alpha;
-            m_constituents[i].epsilon_alpha[j] = m_constituents[i].phi_alpha;
-            m_constituents[i].k_alpha[j] = m_constituents[i].k_alpha_h;
-        }
-
+        auto& constituent = m_constituents[i];
+        auto& preload = m_history.Preload();
+        preload.production[i] = constituent.k_alpha_h * constituent.rhoR_alpha_h;
+        preload.degradation[i] = constituent.k_alpha_h;
+        constituent.rhoR_alpha = constituent.rhoR_alpha_h;
+        constituent.epsilonR_alpha = constituent.epsilon_alpha = constituent.phi_alpha;
     }
-
+    m_history.Trial() = m_history.Preload();
 
     // Close the file
     inputFile.close();
 
-}
-
-void GRMaterialPoint::Serialize(DumpStream& ar)
-{
-    FEMaterialPointData::Serialize(ar);
-
-    ar & sn;
-    ar & m_dt;
-    ar & m_nconstituents;
-    ar & K_delta_tauw;
-    ar & K_delta_sigma;
-    ar & sigma_inv_h;
-    ar & sigma_inv_curr;
-    ar & rho_hat_h;
-    ar & m_constituents;
-    ar & m_F_s;
-    ar & m_J_s;
-    ar & rhoR;
-    ar & rho;
-    ar & ups_infl_p;
-    ar & ups_infl_d;
-    ar & CB;
-    ar & CS;
-    ar & bar_tauw_curr;
-    ar & bar_tauw_h;
-    ar & lambda_m;
-    ar & lambda_0;
-    ar & T_act;
-    ar & k_act;
-    ar & m_sigma;
-    ar & m_F_curr;
-    ar & m_J_curr;
-    ar & m_J_star & m_Lk;
-    // ar & m_CC;
 }
 
 bool FEFSG::Init()
@@ -232,37 +186,14 @@ FEMaterialPointData* FEFSG::CreateMaterialPointData()
     return new GRMaterialPoint(new FEElasticMaterialPoint, *GetFEModel());
 }
 
-//! Update material point data.
-void GRMaterialPoint::Update(const FETimeInfo& timeInfo)
-{
-    const int previousSlot = sn;
-    m_dt = m_model.GetCurrentStep()->m_dt0;
-
-    // History indexes count completed increments, including those in earlier analysis steps.
-    sn = timeInfo.timeStep;
-    for (int i = 0; i < m_model.GetCurrentStepIndex(); ++i)
-        sn += m_model.GetStep(i)->m_ntimesteps;
-    if (sn < 0 || sn >= MAX_TIMESTEPS)
-        throw FEException("FSG time exceeds the available growth history.");
-
-    if (sn > 0 && previousSlot == 0)
-    {
-        // The first growth update uses the converged preload stress as its reference.
-        sigma_inv_h = ExtractData<FEElasticMaterialPoint>()->m_s.tr();
-    }
-    UpdateGrowth(0.0);
-
-    FEMaterialPointData::Update(timeInfo);
-}
-
 void GRMaterialPoint::UpdateGrowth(double weight)
 {
     sigma_inv_curr = ExtractData<FEElasticMaterialPoint>()->m_s.tr();
     if (sn == 0) return;
 
     update_kinetics(sn);
-    m_J_star += weight * (m_J_s[sn] - m_J_star);
-    m_F_s[sn] = m_F_curr;
+    m_J_star += weight * (m_targetJacobian - m_J_star);
+    m_history.Trial().deformation = m_F_curr;
 }
 
 void FEFSG::DevStressTangent(FEMaterialPoint& mp, mat3ds& devstress, tens4ds& devtangent)
@@ -325,7 +256,7 @@ void FEFSG::DevStressTangent(FEMaterialPoint& mp, mat3ds& devstress, tens4ds& de
     + 2./3.*((IoI-IxI/3.)*sbar.tr()-dyad1s(sbar.dev(),I));
 
 
-    et.m_v.x = pt.m_J_s[sn];                // Target volume 
+    et.m_v.x = pt.m_targetJacobian;                // Target volume
     et.m_v.y = m_elastin_injury_val(mp);    // Aneurysm injuryy
     et.m_v.z = pt.m_W;
 
@@ -356,19 +287,10 @@ void GRMaterialPoint::update_kinetics(int sn) {
     double mq_0 = 0, mq_1 = 0, mq_2;
     double q_0 = 0, q_1 = 0, q_2;
     double k_0 = 0, k_1 = 0, k_2;
-    double rhoR_s = 0, rhoR_alpha_s = 0;
+    double rhoR_alpha_s = 0;
     double J_s = 0;
 
-    int taun_min = 0;
-    double s = m_dt * double(sn);
-    double tau_max = A_max; //max fiber age
-    //Determine if beyond initial time
-    if (s > tau_max) {
-        taun_min = sn - int(tau_max / m_dt);
-    }
-    else {
-        taun_min = 0;
-    }
+    auto& trial = m_history.Trial();
 
     //Loop through each constituent to update its mass density
     for  (int alpha=0; alpha<m_nconstituents; ++alpha) {
@@ -392,21 +314,21 @@ void GRMaterialPoint::update_kinetics(int sn) {
 
                 upsilon_d = 1 + (1 - K_d_delta_sigma) * K_sigma_d * pow(delta_sigma, 2) + K_tauw_d * pow(delta_tauw, 2);
 
-                rhoR_alpha_calc = m_constituents[alpha].rhoR_alpha[sn];
+                rhoR_alpha_calc = m_constituents[alpha].rhoR_alpha;
 
                 /* FOR TEVG
-                if (m_constituents[alpha].rhoR_alpha[sn] <= m_constituents[alpha].rhoR_alpha_h) {
+                if (m_constituents[alpha].rhoR_alpha <= m_constituents[alpha].rhoR_alpha_h) {
                     rhoR_alpha_calc = m_constituents[alpha].rhoR_alpha_h;
                 }
                 else {
-                    rhoR_alpha_calc = m_constituents[alpha].rhoR_alpha[sn];
+                    rhoR_alpha_calc = m_constituents[alpha].rhoR_alpha;
                 }
                 */
             }
             else {
 
-                upsilon_p = ups_infl_p[sn];
-                upsilon_d = 1 + ups_infl_d[sn];
+                upsilon_p = ups_infl_p;
+                upsilon_d = 1 + ups_infl_d;
 
                 rhoR_alpha_calc = m_constituents[alpha].rhoR_alpha_h;
 
@@ -425,23 +347,27 @@ void GRMaterialPoint::update_kinetics(int sn) {
             k_alpha_s = m_constituents[alpha].k_alpha_h * upsilon_d;
             
             mR_alpha_s = m_constituents[alpha].k_alpha_h * rhoR_alpha_calc * upsilon_p; //rhoR_alpha_h[alpha];
-            m_constituents[alpha].k_alpha[sn] = k_alpha_s;
-            m_constituents[alpha].mR_alpha[sn] = mR_alpha_s;
+            trial.degradation[alpha] = k_alpha_s;
+            trial.production[alpha] = mR_alpha_s;
 
-            k_2 = m_constituents[alpha].k_alpha[sn];
+            k_2 = trial.degradation[alpha];
             q_2 = 1.0;
-            mq_2 = m_constituents[alpha].mR_alpha[sn] * q_2;
+            mq_2 = trial.production[alpha] * q_2;
 
             //loop through and update constituent densities from previous time points
             //starting from the current time point and counting down is more efficient
-            for (int taun = sn - 1; taun >= taun_min; taun = taun - 1) {
+            double newerTime = trial.time;
+            for (std::size_t i = 0; i < m_history.OlderCount(); ++i) {
+                const auto& cohort = m_history.Older(i);
+                const double interval = newerTime - cohort.time;
+                newerTime = cohort.time;
 
                 //Trapazoidal rule     
-                k_1 = m_constituents[alpha].k_alpha[taun];
-                q_1 = exp(-(k_2 + k_1) * m_dt / 2) * q_2;
-                mq_1 = m_constituents[alpha].mR_alpha[taun] * q_1;
+                k_1 = cohort.degradation[alpha];
+                q_1 = exp(-(k_2 + k_1) * interval / 2) * q_2;
+                mq_1 = cohort.production[alpha] * q_1;
 
-                rhoR_alpha_s += (mq_2 + mq_1) * m_dt / 2;
+                rhoR_alpha_s += (mq_2 + mq_1) * interval / 2;
 
                 k_2 = k_1;
                 q_2 = q_1;
@@ -450,34 +376,31 @@ void GRMaterialPoint::update_kinetics(int sn) {
             }
 
             //Account for the cohort of material present initially
-            if (taun_min == 0) {
-                rhoR_alpha_s += m_constituents[alpha].rhoR_alpha[0] * q_1;
+            if (m_history.IncludesPreload()) {
+                rhoR_alpha_s += m_constituents[alpha].rhoR_alpha_h * q_1;
             }
 
             //Update referential volume fraction
-            m_constituents[alpha].epsilonR_alpha[sn] = rhoR_alpha_s / m_constituents[alpha].rho_hat_alpha_h;
-            J_s += m_constituents[alpha].epsilonR_alpha[sn];
+            m_constituents[alpha].epsilonR_alpha = rhoR_alpha_s / m_constituents[alpha].rho_hat_alpha_h;
+            J_s += m_constituents[alpha].epsilonR_alpha;
         }
         else {
 
             //Precalculate maintenance or loss of constituents not produced
-            rhoR_alpha_s = m_constituents[alpha].rhoR_alpha[sn];
-            m_constituents[alpha].epsilonR_alpha[sn] = rhoR_alpha_s / m_constituents[alpha].rho_hat_alpha_h;
-            J_s += m_constituents[alpha].epsilonR_alpha[sn];
+            rhoR_alpha_s = m_constituents[alpha].rhoR_alpha;
+            m_constituents[alpha].epsilonR_alpha = rhoR_alpha_s / m_constituents[alpha].rho_hat_alpha_h;
+            J_s += m_constituents[alpha].epsilonR_alpha;
         }
 
-        m_constituents[alpha].rhoR_alpha[sn] = rhoR_alpha_s;
-        rhoR_s += rhoR_alpha_s;
+        m_constituents[alpha].rhoR_alpha = rhoR_alpha_s;
 
     }
     //Update spatial volume fractions
     for  (int alpha=0; alpha<m_nconstituents; ++alpha) {
-        m_constituents[alpha].epsilon_alpha[sn] = m_constituents[alpha].epsilonR_alpha[sn] / J_s;
+        m_constituents[alpha].epsilon_alpha = m_constituents[alpha].epsilonR_alpha / J_s;
     }
 
-    rhoR[sn] = rhoR_s;
-    rho[sn] = rhoR_s / J_s;
-    m_J_s[sn] = J_s;
+    m_targetJacobian = J_s;
 
 }
 
@@ -518,34 +441,25 @@ void GRMaterialPoint::update_sigma(int sn) {
     double q_1 = 1.0, q_2 = 1.0;
     double k_1 = 0, k_2 = 0;
 
-    int taun_min = 0;
-    double s = m_dt * double(sn);
-    double tau_max = A_max; //max fiber age
-    //Determine if beyond initial time
-    if (s > tau_max) {
-        taun_min = sn - int(tau_max / m_dt);
-    }
-    else {
-        taun_min = 0;
-    }
+    const auto& trial = m_history.Trial();
 
     for  (int alpha=0; alpha<m_nconstituents; ++alpha) {
 
         //Trapz rule allows for fast heredity integral evaluation
-        k_2 = m_constituents[alpha].k_alpha[sn];
+        k_2 = trial.degradation[alpha];
         q_2 = 1.0;
-        mq_2 = m_constituents[alpha].mR_alpha[sn];
+        mq_2 = trial.production[alpha];
 
-        F_tau = m_F_s[sn];
+        F_tau = trial.deformation;
         C_tau = (F_tau.transpose()*F_tau).sym();
 
         //Find active radius from current cohort
         if (m_constituents[alpha].m_active == 1) {
-            lambda_act_2 = m_F_s[sn](1, 1);
+            lambda_act_2 = trial.deformation(1, 1);
             q_act_2 = 1.0;
         }
 
-        m_constituents[alpha].constitutive(F_s, F_tau, sn, hat_W_2, hat_sigma_2, hat_CC_2);
+        m_constituents[alpha].constitutive(F_s, F_tau, hat_W_2, hat_sigma_2, hat_CC_2);
         hat_W_2     = (1. / m_J_curr) * hat_W_2;
         hat_sigma_2 = (1. / m_J_curr) * hat_sigma_2;
         hat_CC_2    = (1. / m_J_curr) * hat_CC_2;
@@ -553,36 +467,40 @@ void GRMaterialPoint::update_sigma(int sn) {
         //Check if during G&R or at initial time point
         if (sn > 0 && m_constituents[alpha].m_degradable) {
 
-            for (int taun = sn - 1; taun >= taun_min; taun = taun - 1) {
+            double newerTime = trial.time;
+            for (std::size_t i = 0; i < m_history.OlderCount(); ++i) {
+                const auto& cohort = m_history.Older(i);
+                const double interval = newerTime - cohort.time;
+                newerTime = cohort.time;
 
                 //Find 1st intermediate kinetics
-                k_1 = m_constituents[alpha].k_alpha[taun];
-                q_1 = exp(-(k_2 + k_1) * m_dt / 2) * q_2;
-                mq_1 = m_constituents[alpha].mR_alpha[taun] * q_1;
+                k_1 = cohort.degradation[alpha];
+                q_1 = exp(-(k_2 + k_1) * interval / 2) * q_2;
+                mq_1 = cohort.production[alpha] * q_1;
 
-                F_tau = m_F_s[taun];
+                F_tau = cohort.deformation;
                 C_tau = (F_tau.transpose()*F_tau).sym();
 
                 //Find intermediate active state
                 if (m_constituents[alpha].m_active == 1) {
-                    lambda_act_1 = m_F_s[taun](1, 1);
-                    q_act_1 = exp(-k_act * m_dt) * q_act_2;
+                    lambda_act_1 = cohort.deformation(1, 1);
+                    q_act_1 = exp(-k_act * interval) * q_act_2;
                 }
 
-                m_constituents[alpha].constitutive(F_s, F_tau, sn, hat_W_1, hat_sigma_1, hat_CC_1);
+                m_constituents[alpha].constitutive(F_s, F_tau, hat_W_1, hat_sigma_1, hat_CC_1);
                 hat_W_1     = (1. / m_J_curr) * hat_W_1;
                 hat_sigma_1 = (1. / m_J_curr) * hat_sigma_1;
                 hat_CC_1    = (1. / m_J_curr) * hat_CC_1;
 
                 // Add integration contribution
-                W     += (mq_2 * hat_W_2 + mq_1 * hat_W_1) / m_constituents[alpha].rho_hat_alpha_h * m_dt / 2;
-                sigma += (mq_2 * hat_sigma_2 + mq_1 * hat_sigma_1) / m_constituents[alpha].rho_hat_alpha_h * m_dt / 2;
-                CC    += (mq_2 * hat_CC_2    + mq_1 * hat_CC_1)    / m_constituents[alpha].rho_hat_alpha_h * m_dt / 2;
+                W     += (mq_2 * hat_W_2 + mq_1 * hat_W_1) / m_constituents[alpha].rho_hat_alpha_h * interval / 2;
+                sigma += (mq_2 * hat_sigma_2 + mq_1 * hat_sigma_1) / m_constituents[alpha].rho_hat_alpha_h * interval / 2;
+                CC    += (mq_2 * hat_CC_2    + mq_1 * hat_CC_1)    / m_constituents[alpha].rho_hat_alpha_h * interval / 2;
 
                 //Store active vars for next iteration
                 //Find intermediate active state
                 if (m_constituents[alpha].m_active == 1) {
-                    lambda_act += k_act * (q_act_2 * lambda_act_2 + q_act_1 * lambda_act_1) * m_dt / 2;
+                    lambda_act += k_act * (q_act_2 * lambda_act_2 + q_act_1 * lambda_act_1) * interval / 2;
                     lambda_act_2 = lambda_act_1;
                     q_act_2 = q_act_1;
                 }
@@ -600,43 +518,40 @@ void GRMaterialPoint::update_sigma(int sn) {
             }
 
             // Add in the stress and stiffness contributions of the initial material
-            if (taun_min == 0) {
-                W += m_constituents[alpha].rhoR_alpha[0]
+            if (m_history.IncludesPreload()) {
+                W += m_constituents[alpha].rhoR_alpha_h
                     / m_constituents[alpha].rho_hat_alpha_h * q_1 * hat_W_1;
 
-                sigma += m_constituents[alpha].rhoR_alpha[0]
+                sigma += m_constituents[alpha].rhoR_alpha_h
                     / m_constituents[alpha].rho_hat_alpha_h * q_1 * hat_sigma_1;
 
-                CC += m_constituents[alpha].rhoR_alpha[0]
+                CC += m_constituents[alpha].rhoR_alpha_h
                     / m_constituents[alpha].rho_hat_alpha_h * q_1 * hat_CC_1;
 
                 if (m_constituents[alpha].m_active == 1) {
-                    if (!m_constituents[alpha].m_degradable){
-                        q_act_1 = exp(-k_act * m_dt) * q_act_2;
-                    }
-                    lambda_act += m_F_s[0](1, 1) * q_act_1;
+                    lambda_act += m_history.Preload().deformation(1, 1) * q_act_1;
                 }
             }
 
         }
         //Initial time point and constituents with prescribed degradation profiles
         else {
-            F_tau  = m_F_s[0];
+            F_tau  = m_history.Preload().deformation;
 
-            m_constituents[alpha].constitutive(F_s, F_tau, sn, hat_W_2, hat_sigma_2, hat_CC_2);
+            m_constituents[alpha].constitutive(F_s, F_tau, hat_W_2, hat_sigma_2, hat_CC_2);
             hat_W_2     = (1. / m_J_curr) * hat_W_2;
             hat_sigma_2 = (1. / m_J_curr) * hat_sigma_2;
             hat_CC_2    = (1. / m_J_curr) * hat_CC_2;
 
             // Add in stress and stiffness contributions
-            W += m_constituents[alpha].rhoR_alpha[sn] /
+            W += m_constituents[alpha].rhoR_alpha /
                 m_constituents[alpha].rho_hat_alpha_h * hat_W_2;
 
             // Add in stress and stiffness contributions
-            sigma += m_constituents[alpha].rhoR_alpha[sn] /
+            sigma += m_constituents[alpha].rhoR_alpha /
                 m_constituents[alpha].rho_hat_alpha_h * hat_sigma_2;                
 
-            CC += m_constituents[alpha].rhoR_alpha[sn] /
+            CC += m_constituents[alpha].rhoR_alpha /
                 m_constituents[alpha].rho_hat_alpha_h * hat_CC_2;
 
             lambda_act = lambda_act_2;
@@ -645,7 +560,7 @@ void GRMaterialPoint::update_sigma(int sn) {
 
         if (m_constituents[alpha].m_active == 1) {
 
-            lambda_m_act = m_F_s[sn](1, 1)/lambda_act;
+            lambda_m_act = trial.deformation(1, 1)/lambda_act;
 
             // Copy the local element basis directions to n
             vec3d n[2];
@@ -656,14 +571,14 @@ void GRMaterialPoint::update_sigma(int sn) {
             double eta_alpha_curr = m_constituents[alpha].eta_alpha_h;
             double cg = cos(eta_alpha_curr); double sg = sin(eta_alpha_curr);
             ar = n[0]*sg + n[1]*cg;
-            ar = ar/(m_F_s[sn]*ar).norm();
-            a = m_F_s[sn]*ar;
+            ar = ar/(trial.deformation*ar).norm();
+            a = trial.deformation*ar;
 
             mat3ds h0 = dyad(a);
 
             //Find active stress contribtion
             //add in initial active stress radius contribution
-            double phismc = m_constituents[alpha].rhoR_alpha[sn] / m_constituents[alpha].rho_hat_alpha_h / m_J_curr;
+            double phismc = m_constituents[alpha].rhoR_alpha / m_constituents[alpha].rho_hat_alpha_h / m_J_curr;
             double C = CB - CS * (bar_tauw_curr / bar_tauw_h - 1);
 
             mat3ds  sigma_act_mat = h0 * phismc * T_act * (1 - exp(-pow(C, 2))) * lambda_m_act * (1.0-pow((lambda_m-lambda_m_act)/(lambda_m-lambda_0),2));

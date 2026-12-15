@@ -7,5 +7,5 @@ febio_build_dir=${FEBIO_BUILD_DIR:-"$febio_dir/build"}
 
 "${CXX:-g++}" -std=c++17 -fPIC -shared -I"$febio_dir" \
     "$plugin_dir/FEFSG.cpp" "$plugin_dir/FEFSGPressure.cpp" \
-    "$plugin_dir/FEFSGAugment.cpp" "$plugin_dir/dllmain.cpp" \
+    "$plugin_dir/FEFSGAugment.cpp" "$plugin_dir/FEFSGHistory.cpp" "$plugin_dir/dllmain.cpp" \
     -L"$febio_build_dir/lib" -lfebiomech -lfecore -o "${1:-$plugin_dir/FEFSG.o}"

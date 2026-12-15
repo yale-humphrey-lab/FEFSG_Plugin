@@ -135,7 +135,7 @@ bool FEFSGAugment::RepeatGrowth(FESolidDomain& domain, int passIterations)
             auto& growth = *element.GetMaterialPoint(j)->ExtractData<GRMaterialPoint>();
             previousSum += growth.m_J_star;
             growth.UpdateGrowth(weight);
-            targetSum += growth.m_J_s[growth.sn];
+            targetSum += growth.m_targetJacobian;
             updatedSum += growth.m_J_star;
             ++pointCount;
         }

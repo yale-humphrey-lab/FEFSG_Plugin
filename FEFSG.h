@@ -12,6 +12,7 @@
 //-----------------------------------------------------------------------------
 // We need to include this file since our new material class will inherit from
 // FEElasticMaterial which is defined in this include files.
+#include "FEFSGHistory.h"
 #include <FEBioMech/FEElasticMaterial.h>
 #include <FECore/FENLConstraint.h>
 #include <FECore/FEModelParam.h>
@@ -19,7 +20,6 @@
 
 class GRConstituent {
 public:
-	enum { MAX_TIMESTEPS = 1441 };
 
     double epsilon_pol_min;
     double eta_alpha_h;
@@ -32,11 +32,9 @@ public:
     double k_alpha_h;
     double rho_hat_alpha_h;
     double rhoR_alpha_h;
-    double mR_alpha[MAX_TIMESTEPS];
-    double k_alpha[MAX_TIMESTEPS];
-    double rhoR_alpha[MAX_TIMESTEPS];
-    double epsilonR_alpha[MAX_TIMESTEPS];
-    double epsilon_alpha[MAX_TIMESTEPS];
+    double rhoR_alpha;
+    double epsilonR_alpha;
+    double epsilon_alpha;
     double K_sigma_p_alpha_h;
     double K_tauw_p_alpha_h;
     double K_sigma_d_alpha_h;
@@ -72,14 +70,9 @@ public:
         rhoR_alpha_h = 0.0;
 
 
-		for (int i=0; i<MAX_TIMESTEPS; ++i)
-		{
-	        mR_alpha[i] = 0;
-	        k_alpha[i] = 0;
-	        rhoR_alpha[i] = 0;
-	        epsilonR_alpha[i] = 0;
-	        epsilon_alpha[i] = 0;
-		}
+        rhoR_alpha = 0.0;
+        epsilonR_alpha = 0.0;
+        epsilon_alpha = 0.0;
 
         K_sigma_p_alpha_h = 0.0;
         K_tauw_p_alpha_h = 0.0;
@@ -105,8 +98,6 @@ public:
 	    ar & k_alpha_h;
 	    ar & rho_hat_alpha_h;
 	    ar & rhoR_alpha_h;
-	    ar & mR_alpha;
-	    ar & k_alpha;
 	    ar & rhoR_alpha;
 	    ar & epsilonR_alpha;
 	    ar & epsilon_alpha;
@@ -125,7 +116,7 @@ public:
     }
 
 
-	void constitutive(mat3d F_s, mat3d F_tau, int sn, double& energy, mat3ds& stress, tens4ds& tangent) {
+	void constitutive(mat3d F_s, mat3d F_tau, double& energy, mat3ds& stress, tens4ds& tangent) {
 
 	    double pol_mod = 0;
 	    double epsilon_curr = 0;
@@ -184,8 +175,8 @@ public:
 
 	        if (m_polymer) {
 
-	            if ( epsilon_alpha[sn] <  epsilon_pol_min) {
-	                 epsilon_pol_min =  epsilon_alpha[sn];
+	            if ( epsilon_alpha <  epsilon_pol_min) {
+	                 epsilon_pol_min =  epsilon_alpha;
 	            }
 	            //TODO Carefull with assignment (pointer?)
 	            epsilon_curr =  epsilon_pol_min;
@@ -223,15 +214,16 @@ public:
 	void update_sigma(int sn);
 	void update_kinetics(int sn);
 	
-	enum { MAX_TIMESTEPS = 1441 };
-	enum { MAX_CONSTITUENTS = 6 };
+	enum { MAX_CONSTITUENTS = FEFSGHistory::MaxConstituents };
 
 
 public:
     int sn;
     int m_nconstituents;
     FEModel& m_model;
-    double m_dt;
+    double m_targetJacobian = 1.0;
+    double ups_infl_p = 0.0;
+    double ups_infl_d = 0.0;
     double K_delta_tauw;
     double K_delta_sigma;
     double K_p_delta_sigma;
@@ -240,12 +232,6 @@ public:
     double sigma_inv_curr;
     double rho_hat_h;
     GRConstituent m_constituents[MAX_CONSTITUENTS];
-    mat3d  m_F_s[MAX_TIMESTEPS];
-    double m_J_s[MAX_TIMESTEPS];
-    double rhoR[MAX_TIMESTEPS];
-    double rho[MAX_TIMESTEPS];
-    double ups_infl_p[MAX_TIMESTEPS];
-    double ups_infl_d[MAX_TIMESTEPS];
     double CB;
     double CS;
     double bar_tauw_curr;
@@ -262,7 +248,10 @@ public:
     double m_J_star = 1.0;
     double m_Lk = 0.0;
     tens4ds m_CC;
-    double A_max;
+    double m_max_fiber_age;
+
+private:
+    FEFSGHistory m_history;
 };
 
 
