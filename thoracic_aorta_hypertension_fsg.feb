@@ -4,7 +4,7 @@
   <Control>
     <analysis>STATIC</analysis>
     <time_steps>1441</time_steps>
-    <step_size>1</step_size>
+    <step_size>0.5</step_size>
     <solver>
       <diverge_reform>1</diverge_reform>
       <reform_each_time_step>1</reform_each_time_step>
@@ -495,12 +495,7 @@
     </Surface>
   </Mesh>
   <MeshDomains>
-    <SolidDomain name="Part1" mat="Material1">
-      <laugon>1</laugon>
-      <atol>1e-4</atol>
-      <minaug>0</minaug>
-      <maxaug>0</maxaug>
-    </SolidDomain>
+    <SolidDomain name="Part1" mat="Material1" />
   </MeshDomains>
   <Boundary>
     <bc name="FixXs" type="zero displacement" node_set="FixXs">
@@ -531,11 +526,17 @@
       <interpolate>LINEAR</interpolate>
       <points>
         <point>0,1.0</point>
-        <point>1,1.0</point>
-        <point>2,1.4</point>
+        <point>0.5,1.0</point>
+        <point>1.0,1.4</point>
       </points>
     </load_controller>
   </LoadData>
+  <Constraints>
+    <constraint type="FSG augmentation">
+      <domain>Part1</domain>
+      <atol>1e-4</atol>
+    </constraint>
+  </Constraints>
   <Output>
     <plotfile type="vtk">
       <var type="displacement" />

@@ -1,5 +1,5 @@
 # GRMaterialPoint Data File             
-timestep_size rho_hat_h bar_tauw_h sigma_inv_h K_delta_tauw K_delta_sigma k_act lambda_0 lambda_m CB CS T_act       
+A_max rho_hat_h bar_tauw_h sigma_inv_h K_delta_tauw K_delta_sigma k_act lambda_0 lambda_m CB CS T_act
 1.0 1050 10000 468603 0 0 0.0143 0.7 1.2 1 0 0       
                 
 # Constituent Data              
